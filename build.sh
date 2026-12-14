@@ -1,29 +1,98 @@
 #!/bin/bash
+set -euo pipefail
 
 arch=${1:-arm64-v8a}
-data=$(curl -s https://gitlab.com/api/v4/projects/ironfox-oss%2FIronFox/releases | jq -r '.[0]')
-apk=$(echo "$data" | jq -r '.assets.links[] | select(.name | endswith("'"-$arch.apk"'")) | .url')
-wget -q "$apk" -O latest.apk
+APKTOOL_VERSION="3.0.3"
 
-wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.12.0/apktool_2.12.0.jar -O apktool.jar
-wget -q https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool
-chmod +x apktool*
+if [ -n "${LOCAL_APK:-}" ]; then
+  cp "$LOCAL_APK" latest.apk
+else
+  data=$(curl -fsSL https://gitlab.com/api/v4/projects/ironfox-oss%2FIronFox/releases | jq -r '.[0]')
+  apk=$(echo "$data" | jq -r '.assets.links[] | select(.name | endswith("'"-$arch.apk"'")) | .url')
+  if [ -z "$apk" ] || [ "$apk" = "null" ]; then
+    echo "Error: could not find -$arch.apk in latest IronFox release" >&2
+    exit 1
+  fi
+  wget -q "$apk" -O latest.apk
+fi
 
-rm -rf patched patched_signed.apk
-./apktool d latest.apk -o patched
-rm -rf patched/META-INF
+wget -q "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar" -O apktool.jar
 
-sed -i 's/<color name="fx_mobile_surface">.*/<color name="fx_mobile_surface">#ff000000<\/color>/g' patched/res/values-night/colors.xml
-sed -i 's/<color name="fx_mobile_background">.*/<color name="fx_mobile_background">#ff000000<\/color>/g' patched/res/values-night/colors.xml
-sed -i 's/<color name="fx_mobile_layer_color_2">.*/<color name="fx_mobile_layer_color_2">@color\/photonDarkGrey90<\/color>/g' patched/res/values-night/colors.xml
+rm -rf patched patched.apk patched_signed.apk
+java -jar apktool.jar d -r latest.apk -o patched
 
-# Smali patching
-sed -i 's/ff2b2a33/ff000000/g' patched/smali_classes2/mozilla/components/ui/colors/PhotonColors.smali
-sed -i 's/ff42414d/ff15141a/g' patched/smali_classes2/mozilla/components/ui/colors/PhotonColors.smali
-sed -i 's/ff52525e/ff15141a/g' patched/smali_classes2/mozilla/components/ui/colors/PhotonColors.smali
+# Patch Theme.getTheme(BrowsingMode, isDark, isOled) so dark mode always resolves to Theme.Oled
+python3 - <<'EOF'
+import re
+import sys
+from pathlib import Path
+
+root = Path("patched")
+smali_dirs = sorted(p for p in root.iterdir() if p.is_dir() and p.name.startswith("smali"))
+if not smali_dirs:
+    sys.exit("Error: no smali directories found under patched/")
+
+method_sig_re = re.compile(
+    r"(^\.method [^\n]*\bgetTheme\(Lorg/mozilla/fenix/browser/browsingmode/BrowsingMode;ZZ\)L([^;]+);.*?^\.end method)",
+    re.MULTILINE | re.DOTALL,
+)
+
+matches = []
+for smali_dir in smali_dirs:
+    for path in smali_dir.rglob("*.smali"):
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if "getTheme(Lorg/mozilla/fenix/browser/browsingmode/BrowsingMode;ZZ)" not in text:
+            continue
+        for m in method_sig_re.finditer(text):
+            matches.append((path, m.group(1), m.group(2), m.start(1), m.end(1), text))
+
+if len(matches) != 1:
+    sys.exit(f"Error: expected exactly 1 getTheme(BrowsingMode, boolean, boolean) method, found {len(matches)}")
+
+target_path, method_body, theme_type, start, end, full_text = matches[0]
+
+# Find the Theme enum class and resolve the (possibly R8-obfuscated) Dark and Oled field names
+enum_rel = Path(*theme_type.split("/")).with_suffix(".smali")
+enum_paths = [d / enum_rel for d in smali_dirs if (d / enum_rel).is_file()]
+if len(enum_paths) != 1:
+    sys.exit(f"Error: expected 1 smali file for enum L{theme_type};, found {len(enum_paths)}")
+
+enum_text = enum_paths[0].read_text(encoding="utf-8")
+escaped_type = re.escape(f"L{theme_type};")
+
+def find_enum_field(name: str) -> str:
+    pattern = re.compile(
+        rf'const-string\s+\w+,\s+"{re.escape(name)}"(?:(?!const-string).)*?sput-object\s+\w+,\s+{escaped_type}->([^:\s]+):{escaped_type}',
+        re.DOTALL,
+    )
+    found = pattern.findall(enum_text)
+    if len(found) != 1:
+        sys.exit(f"Error: expected 1 enum field for {name!r} in {enum_paths[0]}, found {found}")
+    return found[0]
+
+dark_field = find_enum_field("Dark")
+oled_field = find_enum_field("Oled")
+
+dark_ref = f"L{theme_type};->{dark_field}:L{theme_type};"
+oled_ref = f"L{theme_type};->{oled_field}:L{theme_type};"
+
+dark_count = method_body.count(dark_ref)
+oled_count = method_body.count(oled_ref)
+if dark_count != 1 or oled_count != 1:
+    sys.exit(
+        f"Error: unexpected references in {target_path}: "
+        f"Dark ({dark_ref})={dark_count}, Oled ({oled_ref})={oled_count}"
+    )
+
+patched_method = method_body.replace(dark_ref, oled_ref, 1)
+new_text = full_text[:start] + patched_method + full_text[end:]
+target_path.write_text(new_text, encoding="utf-8")
+
+print(f"Patched {target_path}: replaced {dark_ref} (Dark) with {oled_ref} (Oled) in getTheme")
+EOF
 
 # Recompile the APK
-./apktool b patched -o patched.apk
+java -jar apktool.jar b patched -o patched.apk
 
-zipalign 4 patched.apk patched_signed.apk
+zipalign -p 4 patched.apk patched_signed.apk
 rm -rf patched patched.apk
