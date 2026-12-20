@@ -32,12 +32,14 @@ Notes:
 
 ## How the builds work
 
-A GitHub Actions workflow runs once a day (00:00 UTC). It checks the IronFox F-Droid repository for a new version, and if one hasn't been built yet, it:
+The daily workflow (00:00 UTC) and manual runs use a single GitLab release for the version, arm64-v8a APK URL and release notes. For example, IronFox `v162.0.1` maps to GitHub release `162.0.1`. If that release already exists, the run succeeds without downloading, building, signing or publishing an APK.
 
-1. downloads the official APK from IronFox's GitLab releases,
-2. applies the patch with [Apktool](https://github.com/iBotPeaches/Apktool),
-3. aligns and signs the APK,
-4. publishes a release tagged with the IronFox version, reusing IronFox's release notes.
+For a new release, the workflow:
+
+1. downloads the matching APK and checks its package ID and `versionName` with `aapt` before decompiling,
+2. applies the OLED patch with [Apktool](https://github.com/iBotPeaches/Apktool) and aligns the result,
+3. checks that the package ID, `versionName` and `versionCode` survived the rebuild, then signs and verifies the APK,
+4. publishes `patched_signed.apk` under the version without the leading `v`, with the upstream change notes.
 
 ## Why not build from source?
 
@@ -50,7 +52,11 @@ If you'd rather not trust my signing key, fork this repository and add your own 
 - `KEYSTORE`: your keystore file, base64-encoded
 - `KEYSTORE_PASSPHRASE`: its password
 
-To build locally, you need `curl`, `jq`, `wget`, `python3`, Java, and `zipalign`, then run `./build.sh` and sign `patched_signed.apk` with `apksigner`.
+To build locally, install Bash, `curl`, `wget`, Python 3.9+, Java, `aapt` and `zipalign`. Run `./build.sh`, then sign `patched_signed.apk` with `apksigner`. Despite its filename, the local output is unsigned until you sign it.
+
+To use an existing APK, run `LOCAL_APK=/path/to/ironfox.apk ./build.sh`. Set `BUILD_VERSION` to check an expected version as well. For remote builds, supply both `BUILD_VERSION` and `APK_URL` or leave both unset to resolve the latest GitLab release.
+
+Run `python3 -B -m unittest discover -s tests -v` with PyYAML installed. The tests use simulated network responses and Android tools, and run the actual OLED patch against obfuscated smali fixtures. Pull requests also run an unsigned build against upstream.
 
 ## Credits
 

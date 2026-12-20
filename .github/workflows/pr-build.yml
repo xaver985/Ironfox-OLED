@@ -2,18 +2,20 @@ name: PR Build Test
 on:
   pull_request:
     branches: [main]
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Install build dependencies
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build and test dependencies
         run: |
-            sudo apt update
-            sudo apt install -y wget apktool zipalign
-      - name: Check out repository code
-        uses: actions/checkout@v3
+          sudo apt-get update
+          sudo apt-get install -y aapt wget zipalign python3-yaml
+      - name: Run offline regression tests
+        run: /usr/bin/python3 -B -m unittest discover -s tests -v
       - name: Run build script
-        run: |
-          cd ${{ github.workspace }}
-          chmod +x ./build.sh
-          ./build.sh
+        run: ./build.sh

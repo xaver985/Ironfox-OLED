@@ -5,16 +5,37 @@ arch=${1:-arm64-v8a}
 APKTOOL_VERSION="3.0.3"
 
 if [ -n "${LOCAL_APK:-}" ]; then
-  cp "$LOCAL_APK" latest.apk
-else
-  data=$(curl -fsSL https://gitlab.com/api/v4/projects/ironfox-oss%2FIronFox/releases | jq -r '.[0]')
-  apk=$(echo "$data" | jq -r '.assets.links[] | select(.name | endswith("'"-$arch.apk"'")) | .url')
-  if [ -z "$apk" ] || [ "$apk" = "null" ]; then
-    echo "Error: could not find -$arch.apk in latest IronFox release" >&2
-    exit 1
+  if [[ ! "$LOCAL_APK" -ef latest.apk ]]; then
+    cp -- "$LOCAL_APK" latest.apk
   fi
-  wget -q "$apk" -O latest.apk
+else
+  # CI supplies both values from its one release lookup. Resolve only for standalone builds.
+  if [[ ! -v BUILD_VERSION && ! -v APK_URL ]]; then
+    release=$(python3 "$(dirname "$0")/scripts/release.py" "$arch")
+    read -r BUILD_VERSION APK_URL <<< "$release"
+  fi
+  : "${BUILD_VERSION:?Missing build version}" "${APK_URL:?Missing APK URL}"
+  curl -fsSL --retry 3 -o latest.apk -- "$APK_URL"
 fi
+
+apk_metadata() {
+  local package pattern
+  package=$(aapt dump badging "$1" | sed -n '/^package: /p') || return 1
+  pattern="^package: name='org\.ironfoxoss\.ironfox' versionCode='([0-9]+)' versionName='([^']+)'"
+  if [[ ! $package =~ $pattern ]]; then
+    echo "Error: missing or invalid IronFox package metadata in $1" >&2
+    return 1
+  fi
+  echo "${BASH_REMATCH[2]} ${BASH_REMATCH[1]}"
+}
+
+original=$(apk_metadata latest.apk)
+version=${original% *}
+if [[ -v BUILD_VERSION && $version != "$BUILD_VERSION" ]]; then
+  echo "Error: expected IronFox $BUILD_VERSION, got $version" >&2
+  exit 1
+fi
+echo "Verified IronFox $version (versionCode ${original##* })"
 
 wget -q "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar" -O apktool.jar
 
@@ -94,5 +115,11 @@ EOF
 # Recompile the APK
 java -jar apktool.jar b patched -o patched.apk
 
-zipalign -p 4 patched.apk patched_signed.apk
+zipalign -p 4 patched.apk patched/aligned.apk
+rebuilt=$(apk_metadata patched/aligned.apk)
+if [[ $rebuilt != "$original" ]]; then
+  echo "Error: APK version changed during rebuild ($original -> $rebuilt)" >&2
+  exit 1
+fi
+mv patched/aligned.apk patched_signed.apk
 rm -rf patched patched.apk
