@@ -7,12 +7,17 @@ import yaml
 
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+OFFLINE_TESTS = "/usr/bin/python3 -B -m unittest discover -s tests -v"
+
+
+def build_steps(filename):
+    source = (WORKFLOWS / filename).read_text()
+    return yaml.load(source, Loader=yaml.BaseLoader)["jobs"]["build"]["steps"]
 
 
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
-        source = (WORKFLOWS / "build.yml").read_text()
-        self.steps = yaml.load(source, Loader=yaml.BaseLoader)["jobs"]["build"]["steps"]
+        self.steps = build_steps("build.yml")
 
     def test_skip_gates_every_step_after_check(self):
         check = next(i for i, step in enumerate(self.steps) if step.get("id") == "release")
@@ -21,6 +26,21 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(step["uses"].startswith("actions/checkout@"))
         for step in self.steps[check + 1:]:
             self.assertEqual(step.get("if"), "steps.release.outputs.should_build == 'true'", step)
+
+    def test_offline_suite_gates_both_builds(self):
+        for name, steps in (("release", self.steps), ("PR", build_steps("pr-build.yml"))):
+            with self.subTest(workflow=name):
+                commands = [step.get("run", "").strip() for step in steps]
+                self.assertEqual(commands.count(OFFLINE_TESTS), 1)
+                tests = commands.index(OFFLINE_TESTS)
+                self.assertLess(tests, commands.index("./build.sh"))
+                self.assertTrue(any(
+                    "apt-get install" in line and "python3-yaml" in line.split()
+                    for command in commands[:tests] for line in command.splitlines()
+                ), "Install python3-yaml before running the offline tests")
+                self.assertEqual(steps[tests].get("continue-on-error", "false"), "false")
+                if name == "PR":
+                    self.assertNotIn("if", steps[tests])
 
     def test_build_and_publish_use_the_same_version(self):
         build = next(step for step in self.steps if step.get("run") == "./build.sh")

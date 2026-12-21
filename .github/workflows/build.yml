@@ -23,11 +23,15 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/release.py --github
 
-      - name: Install build dependencies
+      - name: Install build and test dependencies
         if: steps.release.outputs.should_build == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y aapt wget zipalign apksigner
+          sudo apt-get install -y aapt wget zipalign apksigner python3-yaml
+
+      - name: Run offline regression tests
+        if: steps.release.outputs.should_build == 'true'
+        run: /usr/bin/python3 -B -m unittest discover -s tests -v
 
       - name: Build and check APK
         if: steps.release.outputs.should_build == 'true'

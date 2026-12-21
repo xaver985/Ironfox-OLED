@@ -36,6 +36,8 @@ The daily workflow (00:00 UTC) and manual runs use a single GitLab release for t
 
 If the APK is missing, empty or stuck in `starter` or `open`, the next run for that version rebuilds, signs and verifies it, then uploads it to the same release. This preserves the published notes and other assets. Invalid or ambiguous asset metadata stops the run before signing.
 
+New releases and repairs run the same offline regression tests as pull requests. If a test fails, the workflow stops before downloading, building, signing or publishing the APK. A complete release skips both dependency installation and testing.
+
 For a new release, the workflow:
 
 1. downloads the matching APK and checks its package ID and `versionName` with `aapt` before decompiling,
