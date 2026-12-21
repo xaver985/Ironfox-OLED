@@ -32,7 +32,9 @@ Notes:
 
 ## How the builds work
 
-The daily workflow (00:00 UTC) and manual runs use a single GitLab release for the version, arm64-v8a APK URL and release notes. For example, IronFox `v162.0.1` maps to GitHub release `162.0.1`. If that release already exists, the run succeeds without downloading, building, signing or publishing an APK.
+The daily workflow (00:00 UTC) and manual runs use a single GitLab release for the version, arm64-v8a APK URL and release notes. For example, IronFox `v162.0.1` maps to GitHub release `162.0.1`. A run skips the build only if GitHub reports a single `patched_signed.apk` on that published release with state `uploaded` and a positive size.
+
+If the APK is missing, empty or stuck in `starter` or `open`, the next run for that version rebuilds, signs and verifies it, then uploads it to the same release. This preserves the published notes and other assets. Invalid or ambiguous asset metadata stops the run before signing.
 
 For a new release, the workflow:
 

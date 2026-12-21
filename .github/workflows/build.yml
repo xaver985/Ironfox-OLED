@@ -54,5 +54,8 @@ jobs:
         with:
           tag_name: ${{ steps.release.outputs.version }}
           files: patched_signed.apk
+          # Replace a failed upload that already occupies the APK filename.
+          overwrite_files: true
           fail_on_unmatched_files: true
-          body_path: release-notes.md
+          # Empty during a repair to preserve the published release notes.
+          body_path: ${{ steps.release.outputs.notes_path }}

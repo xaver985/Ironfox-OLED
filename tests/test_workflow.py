@@ -29,7 +29,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(build["env"]["APK_URL"], "${{ steps.release.outputs.apk_url }}")
         self.assertEqual(publish["tag_name"], build["env"]["BUILD_VERSION"])
         self.assertEqual(publish["files"], "patched_signed.apk")
-        self.assertEqual(publish["body_path"], "release-notes.md")
+        self.assertEqual(publish["body_path"], "${{ steps.release.outputs.notes_path }}")
+        self.assertEqual(publish["overwrite_files"], "true")
+        self.assertEqual(publish["fail_on_unmatched_files"], "true")
+
+    def test_recovery_uses_the_same_verified_signed_apk(self):
+        sign = self.steps[-2]
+        self.assertIn("apksigner sign ", sign["run"])
+        self.assertIn("--ks-pass env:KEYSTORE_PASSPHRASE patched_signed.apk", sign["run"])
+        self.assertIn("apksigner verify patched_signed.apk", sign["run"])
+        self.assertTrue(self.steps[-1]["uses"].startswith("softprops/action-gh-release@"))
 
     def test_pr_build_never_uses_release_secrets(self):
         source = (WORKFLOWS / "pr-build.yml").read_text()

@@ -13,8 +13,15 @@ from urllib.error import HTTPError
 from scripts import release
 
 
+APK = {"name": "patched_signed.apk", "state": "uploaded", "size": 173650405}
+
+
 def response(data):
     return io.BytesIO(json.dumps(data).encode())
+
+
+def published(*assets, **fields):
+    return response({"tag_name": "162.0.1", "draft": False, "assets": assets, **fields})
 
 
 def error(status):
@@ -58,21 +65,75 @@ class ReleaseTests(unittest.TestCase):
     def test_one_snapshot_supplies_version_asset_and_notes(self):
         result = self.run_check(error(404))
         self.assertEqual(result, {"version": "162.0.1", "apk_url": asset()["url"],
-                                  "should_build": "true"})
+                                  "notes_path": "release-notes.md", "should_build": "true"})
         self.assertEqual(self.notes.read_text(), "## Changes\nEOF\nshould_build=false\n")
 
     def test_duplicate_is_a_successful_skip(self):
-        result = self.run_check(response({"tag_name": "162.0.1"}))
+        result = self.run_check(published({"name": "notes.txt"}, APK))
         self.assertEqual(result, {"version": "162.0.1", "should_build": "false"})
+        self.assertFalse(self.notes.exists())
+
+    def test_repair_rebuilds_the_same_tag_without_editing_notes(self):
+        for assets in (
+            [], [APK | {"name": "other.apk"}], [APK | {"name": "patched_signed.apk.sha256"}],
+            [APK | {"state": "starter", "size": 0}], [APK | {"state": "starter"}],
+            [APK | {"state": "open"}], [APK | {"size": 0}],
+        ):
+            with self.subTest(assets=assets):
+                self.output.unlink(missing_ok=True)
+                result = self.run_check(published(*assets, body="Keep these notes"))
+                self.assertEqual(result, {"version": "162.0.1", "apk_url": asset()["url"],
+                                          "should_build": "true"})
+                self.assertFalse(self.notes.exists())
+
+    def test_repaired_release_skips_on_the_next_run(self):
+        first = self.run_check(published(APK | {"state": "starter", "size": 0}))
+        self.assertEqual(first["should_build"], "true")
+        self.output.unlink()
+        second = self.run_check(published(APK))
+        self.assertEqual(second, {"version": first["version"], "should_build": "false"})
+
+    def test_draft_is_not_a_published_release(self):
+        self.assertEqual(self.run_check(published(APK, draft=True))["should_build"], "true")
+
+    def test_invalid_inventory_never_authorizes_overwrite(self):
+        for data in (
+            {}, {"assets": None}, {"assets": {}}, {"assets": [None]}, {"assets": [{}]},
+            {"assets": [{"name": ""}]}, {"assets": [APK, APK]}, {"assets": [{"name": APK["name"]}]},
+            {"assets": [APK | {"state": "unknown"}]}, {"assets": [APK], "draft": "false"},
+            {"assets": [], "immutable": None},
+        ):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                self.run_check(response({"tag_name": "162.0.1", **data}))
+        self.assertNotIn("should_build=", self.output.read_text())
+        self.assertFalse(self.notes.exists())
+
+    def test_invalid_apk_size_never_authorizes_overwrite(self):
+        for size in (None, -1, True, "42", 1.5):
+            with self.subTest(size=size), self.assertRaises(ValueError):
+                self.run_check(published(APK | {"size": size}))
+        self.assertNotIn("should_build=", self.output.read_text())
+
+    def test_immutable_release_can_only_be_skipped_if_complete(self):
+        with self.assertRaisesRegex(ValueError, "immutable"):
+            self.run_check(published(immutable=True))
+        self.assertNotIn("should_build=", self.output.read_text())
+        self.assertEqual(self.run_check(published(APK, immutable=True))["should_build"], "false")
+
+    def test_repair_rejects_mismatched_upstream_apk(self):
+        self.upstream["assets"]["links"] = [asset("162.0")]
+        with self.assertRaises(ValueError):
+            self.run_check(published())
+        self.assertNotIn("should_build=", self.output.read_text())
         self.assertFalse(self.notes.exists())
 
     def test_github_errors_never_trigger_build(self):
         for status in (401, 403, 429, 500):
             with self.subTest(status=status), self.assertRaises(HTTPError):
                 self.run_check(error(status))
-        with self.assertRaises(ValueError):
-            self.run_check(response({"tag_name": "162.0"}))
-        self.assertNotIn("should_build=true", self.output.read_text())
+        with self.assertRaisesRegex(ValueError, "different release tag"):
+            self.run_check(published(APK, tag_name="162.0"))
+        self.assertNotIn("should_build=", self.output.read_text())
 
     def test_missing_ambiguous_or_mismatched_asset(self):
         wrong_url = asset() | {"url": asset("162.0")["url"]}
